@@ -9,6 +9,10 @@ describe('the package exports map', () => {
 		expect(indexModule.parseTar).toBeDefined();
 		expect(indexModule.untarGzip).toBeDefined();
 		expect(indexModule.tarEntryTree).toBeDefined();
+		expect(indexModule.untarStream).toBeDefined();
+		expect(indexModule.tarStream).toBeDefined();
+		expect(indexModule.TarLimitError).toBeDefined();
+		expect(indexModule.TarTypeError).toBeDefined();
 	});
 
 	it('exposes package.json and NOTHING else besides the root', () => {

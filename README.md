@@ -74,6 +74,19 @@ for (const [path, bytes] of tarEntryTree(entries, 1)) {
 }
 ```
 
+To read without buffering the archive, iterate `untarStream()`. Each entry's `body` is a stream
+that you read or drop; the next step drains whatever is left.
+
+```ts
+import { untarStream } from '@drupflare/untarl';
+
+for await (const entry of untarStream(response.body!.pipeThrough(new DecompressionStream('gzip')), {
+  strip: 1
+})) {
+  // write entry.body to entry.path when entry.type is 'file'
+}
+```
+
 If you already hold the bytes, or the archive is not gzipped, skip straight to the parser:
 
 ```ts
@@ -87,15 +100,19 @@ const names = entries.filter((e) => e.type === 'file').map((e) => e.name);
 
 ## 🔧 API
 
-| Export                            | Signature                                             | What it does                                                             |
-| --------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `untarGzip(stream)`               | `(ReadableStream<Uint8Array>) => Promise<TarEntry[]>` | gunzips through `DecompressionStream`, then parses                       |
-| `parseTar(bytes)`                 | `(Uint8Array) => TarEntry[]`                          | parses a POSIX/ustar archive faithfully; refuses nothing on path grounds |
-| `tarEntryTree(entries, strip= 1)` | `(TarEntry[], number) => Map<string, Uint8Array>`     | flattens to the files to write, refusing paths that escape               |
-| `TarEntry`                        | `{ name, size, type, mode, bytes }`                   | one member; `bytes` is an owned copy, so the archive can be released     |
-| `TarEntryType`                    | `'file' \| 'directory'`                               | the several typeflags that mean the same thing, folded together          |
-| `TarParseError`                   | `Error & { offset?: number }`                         | malformed, truncated or out-of-range archive                             |
-| `TarPathError`                    | `Error & { path: string }`                            | a member path that would escape the target directory                     |
+| Export                            | Signature                                                                  | What it does                                                                     |
+| --------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `untarGzip(stream)`               | `(ReadableStream<Uint8Array>) => Promise<TarEntry[]>`                      | gunzips through `DecompressionStream`, then parses                               |
+| `parseTar(bytes)`                 | `(Uint8Array) => TarEntry[]`                                               | parses a POSIX/ustar archive faithfully; refuses nothing on path grounds         |
+| `tarEntryTree(entries, strip= 1)` | `(TarEntry[], number) => Map<string, Uint8Array>`                          | flattens to the files to write, refusing paths that escape                       |
+| `untarStream(stream, options?)`   | `(ReadableStream<Uint8Array>, Options?) => AsyncGenerator<TarStreamEntry>` | reads one entry at a time; each `body` is a stream, memory bounded by one block  |
+| `tarStream(entries)`              | `(Iterable<TarWriteEntry>) => ReadableStream<Uint8Array>`                  | writes a ustar archive, with pax for long paths and sizes over 8 GiB; pull-based |
+| `TarLimitError`                   | `Error & { limit: string }`                                                | a `max*` option was exceeded; `limit` names the option                           |
+| `TarTypeError`                    | `Error & { path: string }`                                                 | a device node, FIFO, unknown typeflag, or any link under `links: 'refuse'`       |
+| `TarEntry`                        | `{ name, size, type, mode, bytes }`                                        | one member; `bytes` is an owned copy, so the archive can be released             |
+| `TarEntryType`                    | `'file' \| 'directory'`                                                    | the several typeflags that mean the same thing, folded together                  |
+| `TarParseError`                   | `Error & { offset?: number }`                                              | malformed, truncated or out-of-range archive                                     |
+| `TarPathError`                    | `Error & { path: string }`                                                 | a member path that would escape the target directory                             |
 
 **The split between the two error types is the design.** `parseTar()` is faithful to the bytes
 and will happily hand back an entry whose name climbs out of the target directory with `..`
@@ -122,7 +139,13 @@ empty result.
 | a hostile **directory** name, even though dropped | `TarPathError`: checked before the type filter |
 | a negative or non-integer `strip`                 | `RangeError`                                   |
 
-**The header checksum at offset 148 is not enforced.** Writers disagree on whether
+`untarStream()` checks the header checksum. It accepts either the unsigned or the signed sum, since
+writers disagree. It also refuses a pax record that does not frame, a size that is not a safe
+integer, a path with a NUL or backslash, a link target that is absolute or leaves the root
+(`TarPathError`), a device node, FIFO or unknown typeflag (`TarTypeError`), and any exceeded `max*`
+option (`TarLimitError`).
+
+**`parseTar()` does not enforce the header checksum at offset 148.** Writers disagree on whether
 that field sums the bytes as signed or unsigned, so enforcing it rejects real archives; the octal
 and bounds checks already stop a malformed header from being read. That is a decision, not an
 omission.
@@ -131,13 +154,14 @@ omission.
 
 ## 🚫 Out of Scope
 
-- **It does not stream the parse.** The archive is buffered whole, because a tar header carries no
+- **`parseTar()` and `untarGzip()` buffer the archive.** A tar header carries no
   back-pointer: an entry cannot be found without walking every block before it. For a contrib
   module that is a few megabytes, which is the size this was built for.
-- **It does not follow links.** Symlinks, hard links and device nodes are consumed and dropped.
+- **It does not follow links.** `parseTar()` drops symlinks, hard links and device nodes. `untarStream()` yields links with their
+  targets, checked, and never follows one.
   Nothing in a module install should follow one.
 - **It does not write files.** `tarEntryTree()` hands you a `Map`; where those bytes land is yours.
-- **It does not create archives.** Extraction only.
+- **`tarStream()` writes ustar and pax only.** It writes no GNU long names, sparse files or device nodes.
 
 It does handle the shapes real drupal.org tarballs contain: the ustar `prefix` split, GNU `L` long
 names, pax `x`/`g` headers (skipped, though an `x` header's `path=` record renames the entry it
@@ -149,18 +173,12 @@ describes), and the v7 habit of writing a directory as typeflag `0` with a trail
 
 ```sh
 bun run typecheck
-bun run test # 89 assertions across 2 specs
+bun run test
 bun run test:coverage
 ```
 
-**89 passing**, at **98.68% statements**, over archives built in the spec rather than checked-in
-fixtures, so every refusal above has a case that trips it.
-
-Two lines are uncovered. `src/untar.ts:75` is the `byteAt()` bounds guard. Every header read sits
-inside a block the loop has already checked, so it cannot fire from `parseTar()`. `src/untar.ts:214`
-is the "does not advance" guard, which is provably unreachable: `next` is
-`headerAt + 512 + ceil(size / 512) * 512`, so `next <= headerAt` cannot hold while a header is a
-whole block. It stays because the failure it guards against is a hang rather than an error.
+Archives are built in the specs rather than checked in, so every refusal above has a case that
+trips it. The specs that compare against the system `tar` skip when `tar` is not on the path.
 
 ---
 
