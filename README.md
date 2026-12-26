@@ -8,9 +8,9 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Reads a `.tar` or `.tar.gz` on workerd, in the browser, in Bun and in Node, with the same
-code and zero dependencies.** Gzip is handled by the platform's own
-`DecompressionStream('gzip')` rather than a bundled inflater, which is what keeps the
-dependency count at zero and the bundle cost at nothing.
+code and zero dependencies.** Gzip goes through the platform's own
+`DecompressionStream('gzip')`. The one exception is `untarResumable()`, which has its own
+inflater so that a long read can stop and continue later.
 
 ---
 
@@ -96,6 +96,28 @@ const entries = parseTar(new Uint8Array(await file.arrayBuffer()));
 const names = entries.filter((e) => e.type === 'file').map((e) => e.name);
 ```
 
+### Resuming a Long Read
+
+A Worker or Durable Object invocation may end before a large archive does. `untarResumable()`
+reads `.tar` and `.tar.gz` alike, and every entry carries a `checkpoint` that yields it again.
+Give it a function that opens the archive at a byte offset, such as an R2 range read.
+
+```ts
+import { untarResumable } from '@drupflare/untarl';
+
+const open = async (offset: number) => (await bucket.get(key, { range: { offset } }))!.body;
+
+for await (const entry of untarResumable(open, { from: saved })) {
+  if (outOfBudget()) return save(entry.checkpoint);
+  await store(entry.path, entry.body);
+}
+```
+
+A checkpoint is plain data with one `Uint8Array`, so Durable Object storage keeps it as it is.
+`JSON.stringify` does not. Resuming a gzipped archive re-reads from the last deflate block at
+or before the entry. Its inflater is slower than `DecompressionStream`: 136 against 378 MiB a
+second on a 3:1 text sample under Node, so use `untarStream()` when one pass is enough.
+
 ---
 
 ## 🔧 API
@@ -106,6 +128,7 @@ const names = entries.filter((e) => e.type === 'file').map((e) => e.name);
 | `parseTar(bytes)`                 | `(Uint8Array) => TarEntry[]`                                               | parses a POSIX/ustar archive faithfully; refuses nothing on path grounds         |
 | `tarEntryTree(entries, strip= 1)` | `(TarEntry[], number) => Map<string, Uint8Array>`                          | flattens to the files to write, refusing paths that escape                       |
 | `untarStream(stream, options?)`   | `(ReadableStream<Uint8Array>, Options?) => AsyncGenerator<TarStreamEntry>` | reads one entry at a time; each `body` is a stream, memory bounded by one block  |
+| `untarResumable(open, options?)`  | `(OpenArchive, Options?) => AsyncGenerator<ResumableTarEntry>`             | `untarStream()` for tar or tar.gz, with a checkpoint on every entry              |
 | `tarStream(entries)`              | `(Iterable<TarWriteEntry>) => ReadableStream<Uint8Array>`                  | writes a ustar archive, with pax for long paths and sizes over 8 GiB; pull-based |
 | `TarLimitError`                   | `Error & { limit: string }`                                                | a `max*` option was exceeded; `limit` names the option                           |
 | `TarTypeError`                    | `Error & { path: string }`                                                 | a device node, FIFO, unknown typeflag, or any link under `links: 'refuse'`       |

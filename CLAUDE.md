@@ -10,7 +10,8 @@ whole point of this package is being usable where they are absent. If a change n
 the change is wrong.
 
 It also must not grow a dependency for decompression. Gzip handling belongs to the caller
-(`DecompressionStream` is available on the platform); this package parses tar.
+(`DecompressionStream` is available on the platform), except in `untarResumable()`:
+`DecompressionStream` cannot save its place, so `src/inflate.ts` inflates there.
 
 ## Rules
 
