@@ -314,6 +314,33 @@ export async function* untarStream(
 	input: ReadableStream<Uint8Array>,
 	options: UntarStreamOptions = {}
 ): AsyncGenerator<TarStreamEntry, void, undefined> {
+	yield* _readTar(input, options, { offset: 0, members: 0, total: 0 });
+}
+
+/** Where a tar read stands before one member: its first header and the limit counters. */
+export interface TarPosition {
+	/** uncompressed offset of the member's first header */
+	offset: number;
+	/** members before this one */
+	members: number;
+	/** sum of their declared sizes */
+	total: number;
+}
+
+/**
+ * {@link untarStream} over input that starts at `from`, reporting each member's position before it
+ * is yielded. `onSkip` gets the offset where a member that is not yielded ends, before its data is
+ * read past.
+ *
+ * @internal
+ */
+export async function* _readTar(
+	input: ReadableStream<Uint8Array>,
+	options: UntarStreamOptions,
+	from: TarPosition,
+	onEntry?: (position: TarPosition) => void,
+	onSkip?: (end: number) => void
+): AsyncGenerator<TarStreamEntry, void, undefined> {
 	const strip = options.strip ?? 0;
 	if (!Number.isInteger(strip) || strip < 0) {
 		throw new RangeError(`untar: strip must be a non-negative integer, got ${strip}`);
@@ -321,14 +348,17 @@ export async function* untarStream(
 	const links = options.links ?? 'keep';
 
 	const src = new ByteSource(input);
-	let offset = 0;
-	let members = 0;
-	let total = 0;
+	let { offset, members, total } = from;
 	let zeroBlocks = 0;
 	let pending: Pending = {};
+	// a long name or pax record belongs to the member after it
+	let group = offset;
 
 	try {
 		for (;;) {
+			if (pending.path === undefined && pending.linkpath === undefined) {
+				if (pending.size === undefined && pending.mtime === undefined) group = offset;
+			}
 			const header = await src.readUpTo(BLOCK);
 			if (header.length === 0) break;
 			if (header.length < BLOCK) {
@@ -438,6 +468,7 @@ export async function* untarStream(
 
 			const kept = parts.slice(strip);
 			if (kept.length === 0) {
+				onSkip?.(offset + size);
 				offset += await finishEntry(src, name, size, headerAt);
 				continue;
 			}
@@ -458,6 +489,7 @@ export async function* untarStream(
 				body: body.stream()
 			};
 			if (isLink) entry.linkTarget = linkpath;
+			onEntry?.({ offset: group, members: members - 1, total: total - size });
 			yield entry;
 
 			offset += await finishEntry(src, name, size, headerAt, body);

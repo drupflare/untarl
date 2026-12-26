@@ -17,6 +17,14 @@ declare module 'node:fs' {
 	export function linkSync(existing: string, path: string): void;
 }
 
+declare module 'node:zlib' {
+	export function gzipSync(
+		data: Uint8Array,
+		options?: { level?: number; strategy?: number }
+	): Uint8Array<ArrayBuffer>;
+	export const constants: { Z_FIXED: number };
+}
+
 declare module 'node:os' {
 	export function tmpdir(): string;
 }
