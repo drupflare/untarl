@@ -184,9 +184,13 @@ export function parseTar(bytes: Uint8Array): TarEntry[] {
  *   the `DecompressionStream` error instead.
  */
 export async function untarGzip(stream: ReadableStream<Uint8Array>): Promise<TarEntry[]> {
-	const gunzip = new DecompressionStream('gzip') as ReadableWritablePair<Uint8Array, Uint8Array>;
-	const inflated = stream.pipeThrough(gunzip);
-	const buffer = await new Response(inflated).arrayBuffer();
+	// cast through the constructors' own types: ReadableWritablePair and BodyInit need the DOM lib
+	const gunzip = new DecompressionStream('gzip') as unknown as Parameters<
+		ReadableStream<Uint8Array>['pipeThrough']
+	>[0] & { readable: ReadableStream<Uint8Array> };
+	const inflated = stream.pipeThrough(gunzip) as ReadableStream<Uint8Array>;
+	const body = inflated as unknown as ConstructorParameters<typeof Response>[0];
+	const buffer = await new Response(body).arrayBuffer();
 	return parseTar(new Uint8Array(buffer));
 }
 
